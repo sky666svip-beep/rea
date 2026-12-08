@@ -41,7 +41,7 @@ import {
 } from "./analysisViewShape.js";
 import {
   completeWithinViewCoverage,
-  pageViewCoverage,
+  selectedViewPage,
 } from "./analysisViewCoverage.js";
 import { analysisViewResultInputError } from "./analysisViewParent.js";
 import { ARTIFACT_INVENTORY_VIEW_CAVEATS } from "./artifactInventoryViewCaveats.js";
@@ -508,10 +508,7 @@ export const projectArtifactInventoryView = (
       ...shared,
     });
   }
-  const inventoryPage = <Items extends readonly unknown[]>({
-    rows: items,
-    total,
-  }: {
+  const inventoryPage = <Items extends readonly unknown[]>(page: {
     rows: Items;
     total: number;
   }) =>
@@ -522,8 +519,7 @@ export const projectArtifactInventoryView = (
       inventory_evidence_ids: [...evidenceIds],
       source_complete: inventory.complete,
       ...sourceCoverage,
-      items,
-      coverage: pageViewCoverage(view.offset, items.length, total),
+      ...selectedViewPage(view.offset, page),
       ...shared,
     });
   if (view.collection === "format_record_headers") {
@@ -552,18 +548,6 @@ export const projectArtifactInventoryView = (
   });
 };
 
-const selectInventoryRows = <Source, Row>(
-  rows: readonly Source[],
-  indices: readonly number[] | undefined,
-  view: { readonly offset: number; readonly limit: number },
-  project: (row: Source) => Row,
-) =>
-  indices === undefined
-    ? selectViewRows(rows, view, undefined, project)
-    : selectViewRows(indices, view, undefined, (index) =>
-        project(rows[index]!),
-      );
-
 const occurrencePage = (source: InventorySource, view: OccurrenceView) => {
   const rows = source.inventory.occurrences;
   const selected = occurrenceIndices(source, view);
@@ -571,8 +555,12 @@ const occurrencePage = (source: InventorySource, view: OccurrenceView) => {
     view.order_by === undefined
       ? selected
       : sizeOrder(rows, selected, view.order_by);
-  return selectInventoryRows(rows, indices, view, (row) =>
-    selectOccurrenceFields(row, view.fields),
+  return selectViewRows(
+    rows,
+    view,
+    undefined,
+    (row) => selectOccurrenceFields(row, view.fields),
+    indices,
   );
 };
 
@@ -602,10 +590,15 @@ const nodePage = (
 ) => {
   const indices = nodeIndices(source, view.artifact_ids);
   const rows = source.inventory.nodes;
-  return selectInventoryRows(rows, indices, view, (row) =>
-    view.fields === undefined
-      ? row
-      : { ...selectFields(row, view.fields), artifact_id: row.artifact_id },
+  return selectViewRows(
+    rows,
+    view,
+    undefined,
+    (row) =>
+      view.fields === undefined
+        ? row
+        : { ...selectFields(row, view.fields), artifact_id: row.artifact_id },
+    indices,
   );
 };
 
