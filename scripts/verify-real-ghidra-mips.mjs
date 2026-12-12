@@ -1,6 +1,10 @@
 #!/usr/bin/env node
-import { createGhidraVerifierMcpOperations } from "./lib/ghidra-verifier-mcp.mjs";
+import {
+  createGhidraVerifierMcpOperations,
+  createGhidraVerifierMcpSession,
+} from "./lib/ghidra-verifier-mcp.mjs";
 import assert from "node:assert/strict";
+import { assertGhidraMappedBytes } from "./lib/real-ghidra-file-offsets.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
@@ -46,7 +50,7 @@ import {
 } from "./lib/verifier-run.mjs";
 import { createVerifierCommands } from "./lib/verify-commands.mjs";
 import { runOwnedCommand } from "../dist/process/OwnedCommand.js";
-import { VerifierFixture } from "./lib/verifier-fixture.mjs";
+import { openGhidraVerifierWorkspace } from "./lib/ghidra-verifier-workspace.mjs";
 import { requireLaneToolchain } from "../tests/conformance/ghidra/fixture-toolchain.mjs";
 import {
   completeEvidenceCliArguments,
@@ -71,27 +75,11 @@ const entrypoint = fileURLToPath(new URL("./rea.mjs", import.meta.url));
 const run = createVerifierRun();
 // Refuse a host without the fixture toolchain before allocating anything.
 await requireLaneToolchain(psp ? "psp" : "mips");
-const workspaceFixture = await VerifierFixture.open({
-  prefix: "rea-mips-proof-",
-  // Ghidra children use the workspace as TMPDIR; a plain root admits them on every host.
-  private: false,
-});
-const workspace = workspaceFixture.path;
-const runtime = join(workspace, "runtime");
-await mkdir(runtime);
-const env = {
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  TMPDIR: runtime,
-  REA_LOG_LEVEL: "silent",
-  REA_ANALYSIS_PROVIDER: "ghidra",
-  REA_PROCESS_RUN_ID: run.run_id,
-  GHIDRA_INSTALL_DIR: installation.installDir,
-  JAVA_HOME: installation.javaHome,
-  HOPPER_LAUNCHER_PATH: "/rea-unconfigured-deep-provider/hopper",
-};
-for (const setting of ["GHIDRA_HEADLESS_MAXMEM", "GHIDRA_MAXMEM"]) {
-  if (process.env[setting] !== undefined) env[setting] = process.env[setting];
-}
+const { workspaceFixture, workspace, env } = await openGhidraVerifierWorkspace(
+  "rea-mips-proof-",
+  installation,
+  run.run_id,
+);
 // CLI launches share one command owner, created before the lane starts a tool.
 const commands = await createVerifierCommands();
 const exec = commands.exec.bind(commands);
@@ -285,22 +273,11 @@ try {
         workspace,
         `${byteOrder}-${recordlessAbi}.snapshot.json`,
       );
-      const transport = new StdioClientTransport({
-        command: process.execPath,
-        args: [entrypoint, "mcp"],
+      const { client, transport, readStderr } = createGhidraVerifierMcpSession(
+        entrypoint,
         env,
-        stderr: "pipe",
-      });
-      const client = completeEvidenceClient(
-        new Client({
-          name: "rea-real-mips-legacy-proof",
-          version: "1",
-        }),
+        "rea-real-mips-legacy-proof",
       );
-      let stderr = "";
-      transport.stderr?.on("data", (chunk) => {
-        stderr = (stderr + chunk.toString()).slice(-65536);
-      });
       const call = createGhidraVerifierMcpOperations(client, {
         timeout: 180000,
       }).decodedCall(requireMcpOperationResult);
@@ -409,7 +386,7 @@ try {
         await call("close_binary");
       } catch (cause) {
         throw new Error(
-          `MIPS32 recordless ${recordlessAbi} ${byteOrder} verification failed; MCP stderr: ${stderr}`,
+          `MIPS32 recordless ${recordlessAbi} ${byteOrder} verification failed; MCP stderr: ${readStderr()}`,
           { cause },
         );
       } finally {
@@ -480,19 +457,11 @@ try {
       workspace,
       `${byteOrder}-${floatAbi}.snapshot.json`,
     );
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [entrypoint, "mcp"],
+    const { client, transport, readStderr } = createGhidraVerifierMcpSession(
+      entrypoint,
       env,
-      stderr: "pipe",
-    });
-    const client = completeEvidenceClient(
-      new Client({ name: "rea-real-mips-proof", version: "1" }),
+      "rea-real-mips-proof",
     );
-    let stderr = "";
-    transport.stderr?.on("data", (chunk) => {
-      stderr = (stderr + chunk.toString()).slice(-65536);
-    });
     const call = createGhidraVerifierMcpOperations(client, {
       timeout: 180000,
     }).decodedCall(requireMcpOperationResult);
@@ -669,20 +638,10 @@ try {
         }),
       );
       assert.ok(dossier.pseudocode.trim().length > 0);
-      const mapping = await call("address_to_file_offset", {
-        address: entry.address,
-      });
-      const memory = await call("read_bytes", {
-        address: entry.address,
-        length: 16,
-      });
-      const sourceBytes = await readFile(fixture.path);
-      assert.equal(memory.returned_bytes, 16);
-      assert.equal(
-        memory.bytes_hex,
-        sourceBytes
-          .subarray(mapping.file_offset, mapping.file_offset + 16)
-          .toString("hex"),
+      const sourceBytes = await assertGhidraMappedBytes(
+        call,
+        fixture.path,
+        entry.address,
       );
       const saved = await call("close_binary", {
         snapshot_path: snapshotPath,
@@ -921,7 +880,7 @@ try {
       });
     } catch (cause) {
       throw new Error(
-        `MIPS ${byteOrder} ${floatAbi}-float verification failed; MCP stderr: ${stderr}`,
+        `MIPS ${byteOrder} ${floatAbi}-float verification failed; MCP stderr: ${readStderr()}`,
         { cause },
       );
     } finally {
